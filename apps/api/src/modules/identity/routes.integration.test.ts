@@ -155,7 +155,7 @@ describe('MongoDB-backed identity email security workflows', () => {
   });
 
   it('rejects expired password-reset tokens without changing the password', async () => {
-    const { email, user } = await registerAccount();
+    const { user } = await registerAccount();
     await User.updateOne({ _id: user._id }, { $set: { emailVerified: true } });
     const expiredToken = 'expired-token-value-that-is-long-enough-for-validation';
     await EmailActionToken.create({
