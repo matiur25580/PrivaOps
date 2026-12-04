@@ -1,6 +1,6 @@
 import cookieParser from 'cookie-parser';
 import express from 'express';
-import mongoose, { Types } from 'mongoose';
+import mongoose from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 process.env.NODE_ENV = 'test';
@@ -18,17 +18,20 @@ const { hashEmailActionToken } = await import('./email-token.js');
 const { identityRouter } = await import('./routes.js');
 
 const app = express();
+app.set('trust proxy', true);
 app.use(express.json());
 app.use(cookieParser());
 app.use('/api/v1', identityRouter);
 let server: ReturnType<typeof app.listen>;
 let baseUrl = '';
 let sequence = 0;
+let testIp = '198.51.100.10';
+let requestSequence = 0;
 
 function post(path: string, body: unknown) {
   return fetch(`${baseUrl}/api/v1${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', origin: 'http://localhost:3000' },
+    headers: { 'content-type': 'application/json', origin: 'http://localhost:3000', 'x-forwarded-for': testIp },
     body: JSON.stringify(body),
   });
 }
@@ -80,6 +83,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  testIp = `198.51.100.${10 + (++requestSequence)}`;
   emailLogs.length = 0;
   await Promise.all([
     User.deleteMany({}), Organization.deleteMany({}), Membership.deleteMany({}),
