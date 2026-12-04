@@ -31,7 +31,7 @@ vi.mock('./email.js', () => ({
   sendAccountActionEmail: mocks.sendEmail,
 }));
 vi.mock('./password.js', () => ({ verifyPassword: mocks.verifyPassword }));
-vi.mock('argon2', () => ({ default: { hash: mocks.argonHash } }));
+vi.mock('argon2', () => ({ default: { hash: mocks.argonHash, argon2id: 2 } }));
 vi.mock('./tokens.js', () => ({
   createAccessToken: mocks.createAccessToken,
   createMfaChallengeToken: mocks.createMfaChallengeToken,
@@ -156,7 +156,7 @@ describe('email verification and password recovery HTTP workflows', () => {
     mocks.mfaDeleteMany.mockResolvedValue({ deletedCount: 1 });
     const response = await post('/auth/password/reset', { token: 'r'.repeat(43), password: 'a-different-secure-password-456' });
     expect(response.status).toBe(200);
-    expect(mocks.argonHash).toHaveBeenCalledWith('a-different-secure-password-456', expect.objectContaining({ type: 'argon2id' }));
+    expect(mocks.argonHash).toHaveBeenCalledWith('a-different-secure-password-456', expect.objectContaining({ type: 2, memoryCost: 19456, timeCost: 2 }));
     expect(mocks.refreshDeleteMany).toHaveBeenCalledWith({ userId: 'user-1' });
     expect(mocks.mfaDeleteMany).toHaveBeenCalledWith({ userId: 'user-1' });
     expect((await response.json()).data.sessionsRevoked).toBe(true);
