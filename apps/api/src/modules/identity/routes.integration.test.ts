@@ -189,4 +189,35 @@ describe('MongoDB-backed identity email security workflows', () => {
     expect((await response.json()).error.code).toBe('INVALID_OR_EXPIRED_TOKEN');
     expect(await EmailActionToken.countDocuments({ userId: user._id, purpose: 'password_reset' })).toBe(1);
   });
+
+  it('allows only one concurrent consumer of a password-reset token', async () => {
+    const { email, user } = await registerAccount();
+    await User.updateOne({ _id: user._id }, { $set: { emailVerified: true } });
+    const emailLogOffset = emailLogs.length;
+    const forgot = await post('/auth/password/forgot', { email });
+    expect(forgot.status).toBe(202);
+    const token = await waitForToken(emailLogOffset);
+
+    const attempts = await Promise.all([
+      post('/auth/password/reset', { token, password: 'Concurrent-reset-password-111!' }),
+      post('/auth/password/reset', { token, password: 'Concurrent-reset-password-222!' }),
+    ]);
+    expect(attempts.map((response) => response.status).sort()).toEqual([200, 400]);
+    expect(await EmailActionToken.countDocuments({ userId: user._id, purpose: 'password_reset' })).toBe(0);
+    const firstPassword = await post('/auth/login', { email, password: 'Concurrent-reset-password-111!' });
+    const secondPassword = await post('/auth/login', { email, password: 'Concurrent-reset-password-222!' });
+    expect([firstPassword.status, secondPassword.status].filter((status) => status === 200)).toHaveLength(1);
+  });
+
+  it('rate-limits repeated verification-resend requests without revealing account existence', async () => {
+    const unknownEmail = 'not-registered@example.test';
+    const responses = await Promise.all(Array.from({ length: 11 }, () =>
+      post('/auth/email/verification/resend', { email: unknownEmail }),
+    ));
+    expect(responses.slice(0, 10).every((response) => response.status === 202)).toBe(true);
+    expect(responses[10].status).toBe(429);
+    const limitedBody = await responses[10].json();
+    expect(limitedBody.error.code).toBe('RATE_LIMITED');
+  });
+
 });
