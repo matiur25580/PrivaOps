@@ -16,6 +16,8 @@ const { User, Organization, Membership, EmailActionToken, RefreshSession, MfaCha
   await import('./models.js');
 const { hashEmailActionToken } = await import('./email-token.js');
 const { hashRefreshToken } = await import('./tokens.js');
+const { encryptTotpSecret, generateTotpSecret } = await import('./totp.js');
+const { hashRecoveryCode } = await import('./recovery-codes.js');
 const { identityRouter } = await import('./routes.js');
 
 const app = express();
@@ -219,6 +221,50 @@ describe('MongoDB-backed identity email security workflows', () => {
     const limitedResponse = responses.find((response) => response.status === 429)!;
     const limitedBody = await limitedResponse.json();
     expect(limitedBody.error.code).toBe('RATE_LIMITED');
+  });
+
+
+  it('preserves MFA recovery-code login and invalidates a pending MFA challenge after password reset', async () => {
+    const { email, user } = await registerAccount();
+    const recoveryCode = 'a'.repeat(32);
+    await User.updateOne({ _id: user._id }, {
+      $set: {
+        emailVerified: true,
+        totpEnabled: true,
+        totpSecretEncrypted: encryptTotpSecret(generateTotpSecret()),
+        recoveryCodeHashes: [hashRecoveryCode(recoveryCode)],
+      },
+    });
+
+    const firstLogin = await post('/auth/login', { email, password: 'Integration-password-123!' });
+    expect(firstLogin.status).toBe(202);
+    const firstChallenge = (await firstLogin.json()).data.challengeToken as string;
+    const mfaLogin = await post('/auth/mfa/verify-login', { challengeToken: firstChallenge, recoveryCode });
+    expect(mfaLogin.status).toBe(200);
+    expect(await RefreshSession.countDocuments({ userId: user._id })).toBe(1);
+    expect((await User.findById(user._id).select('+recoveryCodeHashes'))?.recoveryCodeHashes).toHaveLength(0);
+
+    const nextRecoveryCode = 'b'.repeat(32);
+    await User.updateOne({ _id: user._id }, { $set: { recoveryCodeHashes: [hashRecoveryCode(nextRecoveryCode)] } });
+    const secondLogin = await post('/auth/login', { email, password: 'Integration-password-123!' });
+    expect(secondLogin.status).toBe(202);
+    const pendingChallenge = (await secondLogin.json()).data.challengeToken as string;
+    const emailLogOffset = emailLogs.length;
+    const forgot = await post('/auth/password/forgot', { email });
+    expect(forgot.status).toBe(202);
+    const resetToken = await waitForToken(emailLogOffset);
+    const reset = await post('/auth/password/reset', {
+      token: resetToken, password: 'MFA-reset-password-789!',
+    });
+    expect(reset.status).toBe(200);
+    expect(await MfaChallenge.countDocuments({ userId: user._id })).toBe(0);
+    expect((await User.findById(user._id).select('+totpEnabled +recoveryCodeHashes'))?.totpEnabled).toBe(true);
+
+    const staleChallenge = await post('/auth/mfa/verify-login', {
+      challengeToken: pendingChallenge, recoveryCode: nextRecoveryCode,
+    });
+    expect(staleChallenge.status).toBe(401);
+    expect((await staleChallenge.json()).error.code).toBe('MFA_CHALLENGE_USED');
   });
 
 });
