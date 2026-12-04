@@ -55,7 +55,7 @@ Set these environment variables in the API service:
 | \`NODE_ENV\` | \`production\` |
 | \`MONGODB_URI\` | Atlas URI from step 1 |
 | \`ACCESS_TOKEN_SECRET\` | New cryptographically random secret, at least 32 characters |
-| \`WEB_ORIGIN\` | Exact public HTTPS origin of the web app, no trailing slash |
+| \`WEB_ORIGIN\` | Exact public HTTPS origin of the web app, no trailing slash |\n| \`RESEND_API_KEY\` | Resend API key for verification and password-reset emails |\n| \`EMAIL_FROM\` | Sender address verified in Resend |
 | \`ACCESS_TOKEN_TTL_SECONDS\` | \`900\` (optional default) |
 | \`REFRESH_TOKEN_TTL_DAYS\` | \`7\` (optional default) |
 
@@ -143,7 +143,7 @@ If refresh fails but login appears to work, inspect cookie presence, HTTPS, Same
 - [ ] Complete a threat model and independent security review.
 - [ ] Add integration/E2E tests for cross-tenant authorization and session/cookie flows.
 - [ ] Review CSRF protections and browser cookie behavior for the final domain topology.
-- [ ] Add email verification, MFA, password recovery, and invitation lifecycle before broad organizational use.
+- [ ] Complete invitation lifecycle, distributed abuse controls, and full authentication integration/E2E coverage before broad organizational use.
 - [ ] Protect audit evidence outside the primary application database and verify integrity independently.
 
 The current audit stream is application-level operational metadata; it is not an independently tamper-proof compliance ledger. PrivaOps is not a legal compliance certification and must not be used to infer legal compliance from a dashboard status.
