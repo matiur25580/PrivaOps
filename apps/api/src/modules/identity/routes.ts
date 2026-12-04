@@ -190,7 +190,7 @@ identityRouter.post('/auth/login', authLimiter, requireTrustedOrigin, async (req
   }
 
   const user = await User.findOne({ email: parsed.data.email.toLowerCase(), status: 'active' })
-    .select('+passwordHash +totpEnabled fullName email');
+    .select('+passwordHash +totpEnabled fullName email emailVerified');
   const passwordMatches = await verifyPassword(
     user?.passwordHash as string | undefined,
     parsed.data.password,
@@ -261,7 +261,7 @@ identityRouter.post('/auth/mfa/verify-login', authLimiter, requireTrustedOrigin,
     return;
   }
   const [user, membership, organization] = await Promise.all([
-    User.findOne({ _id: challenge.userId, status: 'active' }).select('+totpEnabled +totpSecretEncrypted +recoveryCodeHashes fullName email'),
+    User.findOne({ _id: challenge.userId, status: 'active' }).select('+totpEnabled +totpSecretEncrypted +recoveryCodeHashes fullName email emailVerified'),
     Membership.findOne({ userId: challenge.userId, organizationId: challenge.organizationId, status: 'active' }),
     Organization.findOne({ _id: challenge.organizationId, status: 'active' }),
   ]);
