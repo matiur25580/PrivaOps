@@ -15,6 +15,7 @@ const originalInfo = console.info;
 const { User, Organization, Membership, EmailActionToken, RefreshSession, MfaChallenge } =
   await import('./models.js');
 const { hashEmailActionToken } = await import('./email-token.js');
+const { hashRefreshToken } = await import('./tokens.js');
 const { identityRouter } = await import('./routes.js');
 
 const app = express();
@@ -102,6 +103,25 @@ describe('MongoDB-backed identity email security workflows', () => {
     const blocked = await post('/auth/login', { email, password: 'Integration-password-123!' });
     expect(blocked.status).toBe(403);
     expect((await blocked.json()).error.code).toBe('EMAIL_NOT_VERIFIED');
+
+    const organization = await Organization.findOne({ name: /Integration Workspace/ });
+    expect(organization).not.toBeNull();
+    const pendingRefreshToken = 'pending-user-refresh-token-value';
+    await RefreshSession.create({
+      userId: user._id, organizationId: organization!._id,
+      tokenHash: hashRefreshToken(pendingRefreshToken),
+      expiresAt: new Date(Date.now() + 60_000), revokedAt: null,
+    });
+    const restore = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost:3000',
+        cookie: `privaops_refresh=${pendingRefreshToken}`,
+      },
+    });
+    expect(restore.status).toBe(401);
+    expect((await restore.json()).error.code).toBe('ACCESS_REVOKED');
+    expect(await RefreshSession.countDocuments({ userId: user._id })).toBe(0);
 
     const verified = await post('/auth/email/verify', { token });
     expect(verified.status).toBe(200);
