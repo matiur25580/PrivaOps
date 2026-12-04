@@ -11,7 +11,7 @@ describe('account security persistence schemas', () => {
   });
 
   it('keeps existing accounts verified unless explicitly marked pending', () => {
-    expect(User.schema.path('emailVerified').defaultValue).toBe(true);
+    expect((User.schema.path('emailVerified') as unknown as { defaultValue?: unknown }).defaultValue).toBe(true);
   });
 
   it('stores expiring MFA challenges so password reset can revoke pending challenges', () => {
