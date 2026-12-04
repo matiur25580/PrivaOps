@@ -214,9 +214,10 @@ describe('MongoDB-backed identity email security workflows', () => {
     const responses = await Promise.all(Array.from({ length: 11 }, () =>
       post('/auth/email/verification/resend', { email: unknownEmail }),
     ));
-    expect(responses.slice(0, 10).every((response) => response.status === 202)).toBe(true);
-    expect(responses[10].status).toBe(429);
-    const limitedBody = await responses[10].json();
+    const statuses = responses.map((response) => response.status).sort((a, b) => a - b);
+    expect(statuses).toEqual([...Array(10).fill(202), 429]);
+    const limitedResponse = responses.find((response) => response.status === 429)!;
+    const limitedBody = await limitedResponse.json();
     expect(limitedBody.error.code).toBe('RATE_LIMITED');
   });
 
