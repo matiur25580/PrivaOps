@@ -55,7 +55,9 @@ Set these environment variables in the API service:
 | \`NODE_ENV\` | \`production\` |
 | \`MONGODB_URI\` | Atlas URI from step 1 |
 | \`ACCESS_TOKEN_SECRET\` | New cryptographically random secret, at least 32 characters |
-| \`WEB_ORIGIN\` | Exact public HTTPS origin of the web app, no trailing slash |\n| \`RESEND_API_KEY\` | Resend API key for verification and password-reset emails |\n| \`EMAIL_FROM\` | Sender address verified in Resend |
+| \`WEB_ORIGIN\` | Exact public HTTPS origin of the web app, no trailing slash |
+| \`RESEND_API_KEY\` | Resend API key for verification and password-reset emails |
+| \`EMAIL_FROM\` | Sender address verified in Resend |
 | \`ACCESS_TOKEN_TTL_SECONDS\` | \`900\` (optional default) |
 | \`REFRESH_TOKEN_TTL_DAYS\` | \`7\` (optional default) |
 
@@ -116,8 +118,10 @@ If your hosting provider uses a different canonical domain after custom-domain s
 Use a new synthetic workspace and fictional user. Do not use real customer or employee information.
 
 - [ ] Web page loads without browser console errors.
-- [ ] Register a new test organization and owner.
-- [ ] Refresh the page; session restoration succeeds.
+- [ ] Register a new test organization and owner; confirm no session is issued before email verification.
+- [ ] Verify the email link, then sign in and refresh the page; session restoration succeeds.
+- [ ] Test forgot-password with known and unknown addresses; confirm identical generic responses.
+- [ ] Reset a password; confirm the link cannot be reused and all refresh sessions are revoked.
 - [ ] Log out; protected workspace content is no longer accessible.
 - [ ] Log in again.
 - [ ] Create a data asset and verify it appears in inventory.
