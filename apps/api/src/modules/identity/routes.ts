@@ -123,6 +123,11 @@ identityRouter.post('/auth/register', authLimiter, requireTrustedOrigin, async (
   } catch (error) {
     if (organizationId) await Organization.deleteOne({ _id: organizationId });
     if (userId) await User.deleteOne({ _id: userId });
+    const duplicate = error as { code?: number; keyPattern?: Record<string, number> };
+    if (duplicate.code === 11000 && duplicate.keyPattern?.email) {
+      response.status(202).json({ data: { emailVerificationRequired: true, message: 'If this address can be registered, a verification email will be sent shortly.' } });
+      return;
+    }
     throw error;
   }
 });
@@ -168,7 +173,11 @@ identityRouter.post('/auth/password/reset', authLimiter, requireTrustedOrigin, a
   const passwordHash = await argon2.hash(parsed.data.password, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
   const user = await User.findOneAndUpdate({ _id: action.userId, status: 'active' }, { $set: { passwordHash } }, { new: true });
   if (!user) { response.status(400).json({ error: { code: 'ACCOUNT_UNAVAILABLE', message: 'This account is no longer available.' } }); return; }
-  await Promise.all([RefreshSession.deleteMany({ userId: user._id }), EmailActionToken.deleteMany({ userId: user._id, purpose: 'password_reset' })]);
+  await Promise.all([
+    RefreshSession.deleteMany({ userId: user._id }),
+    MfaChallenge.deleteMany({ userId: user._id }),
+    EmailActionToken.deleteMany({ userId: user._id, purpose: 'password_reset' }),
+  ]);
   response.clearCookie('privaops_refresh', getRefreshCookieOptions());
   response.status(200).json({ data: { passwordReset: true, sessionsRevoked: true, message: 'Password updated. Sign in with your new password.' } });
 });
