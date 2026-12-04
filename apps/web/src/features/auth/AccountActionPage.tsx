@@ -31,6 +31,6 @@ export default function AccountActionPage({ kind }: { kind: Kind }) {
   {kind==="reset"&&<><label>New password<input type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)}/><small>Use at least 12 characters.</small></label>{!token&&<p className="alert error">This link is missing its reset token.</p>}</>}
   {kind!=="verify"&&error&&<p className="alert error" role="alert">{error}</p>}{kind!=="verify"&&message&&<p className="alert success" role="status">{message}</p>}
   {kind==="verify"&&<button className="primary full" disabled={busy||!token}>{busy?"Verifying…":"Confirm email address"}</button>}
-  {kind!=="verify"&&<button className="primary full" disabled={busy||(kind==="reset"&&!token)}>{busy?"Please wait…":kind==="reset"?"Update password":"Send email"}</button>}</form>}
+  {kind!=="verify"&&<button className="primary full" disabled={busy||(kind==="reset"&&!token)}>{busy?"Please wait…":kind==="reset"?"Update password":"Send email"}</button>}</form>
   <p className="switch-auth"><a className="link-button" href="/">Return to sign in</a></p></div></section></main>;
 }
