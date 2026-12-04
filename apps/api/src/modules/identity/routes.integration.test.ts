@@ -1,0 +1,168 @@
+import cookieParser from 'cookie-parser';
+import express from 'express';
+import mongoose, { Types } from 'mongoose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+process.env.NODE_ENV = 'test';
+process.env.WEB_ORIGIN = 'http://localhost:3000';
+process.env.MONGODB_URI ??= 'mongodb://127.0.0.1:27017/privaops_identity_integration';
+process.env.ACCESS_TOKEN_SECRET = 'integration-test-access-token-secret-32';
+process.env.ACCESS_TOKEN_TTL_SECONDS = '900';
+process.env.REFRESH_TOKEN_TTL_DAYS = '7';
+
+const emailLogs: string[] = [];
+const originalInfo = console.info;
+const { User, Organization, Membership, EmailActionToken, RefreshSession, MfaChallenge } =
+  await import('./models.js');
+const { hashEmailActionToken } = await import('./email-token.js');
+const { identityRouter } = await import('./routes.js');
+
+const app = express();
+app.use(express.json());
+app.use(cookieParser());
+app.use('/api/v1', identityRouter);
+let server: ReturnType<typeof app.listen>;
+let baseUrl = '';
+let sequence = 0;
+
+function post(path: string, body: unknown) {
+  return fetch(`${baseUrl}/api/v1${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://localhost:3000' },
+    body: JSON.stringify(body),
+  });
+}
+
+async function waitForToken(logOffset: number) {
+  await vi.waitFor(() => expect(emailLogs.length).toBeGreaterThan(logOffset), { timeout: 5000 });
+  const line = emailLogs.slice(logOffset).find((entry) => entry.includes('token='));
+  if (!line) throw new Error('Development email action link was not logged.');
+  const match = line.match(/https?:\/\/[^\s]+/);
+  if (!match) throw new Error('Development email action URL was not found.');
+  return new URL(match[0]).searchParams.get('token') ?? '';
+}
+
+async function registerAccount() {
+  sequence += 1;
+  const email = `identity-integration-${sequence}@example.test`;
+  const response = await post('/auth/register', {
+    fullName: 'Integration User',
+    email,
+    password: 'Integration-password-123!',
+    organizationName: `Integration Workspace ${sequence}`,
+  });
+  expect(response.status).toBe(202);
+  const user = await User.findOne({ email });
+  expect(user).not.toBeNull();
+  return { email, user: user! };
+}
+
+beforeAll(async () => {
+  await mongoose.connect(process.env.MONGODB_URI!, { serverSelectionTimeoutMS: 5000 });
+  await Promise.all([
+    User.init(), Organization.init(), Membership.init(), EmailActionToken.init(),
+    RefreshSession.init(), MfaChallenge.init(),
+  ]);
+  server = app.listen(0);
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Integration server did not bind to a TCP port.');
+  baseUrl = `http://127.0.0.1:${address.port}`;
+  console.info = (...args: unknown[]) => {
+    emailLogs.push(args.map(String).join(' '));
+  };
+});
+
+afterAll(async () => {
+  console.info = originalInfo;
+  if (server) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await mongoose.disconnect();
+});
+
+beforeEach(async () => {
+  emailLogs.length = 0;
+  await Promise.all([
+    User.deleteMany({}), Organization.deleteMany({}), Membership.deleteMany({}),
+    EmailActionToken.deleteMany({}), RefreshSession.deleteMany({}), MfaChallenge.deleteMany({}),
+  ]);
+});
+
+describe('MongoDB-backed identity email security workflows', () => {
+  it('registers as unverified, blocks login, verifies once, then permits login', async () => {
+    const emailLogOffset = emailLogs.length;
+    const { email, user } = await registerAccount();
+    expect(user.emailVerified).toBe(false);
+    expect(await Membership.countDocuments({ userId: user._id, role: 'owner' })).toBe(1);
+    const token = await waitForToken(emailLogOffset);
+
+    const blocked = await post('/auth/login', { email, password: 'Integration-password-123!' });
+    expect(blocked.status).toBe(403);
+    expect((await blocked.json()).error.code).toBe('EMAIL_NOT_VERIFIED');
+
+    const verified = await post('/auth/email/verify', { token });
+    expect(verified.status).toBe(200);
+    expect((await verified.json()).data.verified).toBe(true);
+    expect((await User.findById(user._id))?.emailVerified).toBe(true);
+    expect(await EmailActionToken.countDocuments({ userId: user._id, purpose: 'email_verification' })).toBe(0);
+
+    const replay = await post('/auth/email/verify', { token });
+    expect(replay.status).toBe(400);
+    const login = await post('/auth/login', { email, password: 'Integration-password-123!' });
+    expect(login.status).toBe(200);
+    expect(await RefreshSession.countDocuments({ userId: user._id })).toBe(1);
+  });
+
+  it('keeps forgot-password responses generic and resets password while revoking refresh and MFA sessions', async () => {
+    const { email, user } = await registerAccount();
+    await User.updateOne({ _id: user._id }, { $set: { emailVerified: true } });
+
+    const unknown = await post('/auth/password/forgot', { email: 'nobody@example.test' });
+    const unknownBody = await unknown.json();
+    const emailLogOffset = emailLogs.length;
+    const known = await post('/auth/password/forgot', { email });
+    const knownBody = await known.json();
+    expect(unknown.status).toBe(202);
+    expect(known.status).toBe(202);
+    expect(knownBody).toEqual(unknownBody);
+    const token = await waitForToken(emailLogOffset);
+
+    const organization = await Organization.findOne({ name: /Integration Workspace/ });
+    expect(organization).not.toBeNull();
+    await RefreshSession.create({
+      userId: user._id, organizationId: organization!._id, tokenHash: `refresh-${user._id}`,
+      expiresAt: new Date(Date.now() + 60_000), revokedAt: null,
+    });
+    await MfaChallenge.create({
+      tokenId: `challenge-${user._id}`, userId: user._id, organizationId: organization!._id,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const reset = await post('/auth/password/reset', { token, password: 'New-integration-password-456!' });
+    expect(reset.status).toBe(200);
+    expect((await reset.json()).data.sessionsRevoked).toBe(true);
+    expect(await RefreshSession.countDocuments({ userId: user._id })).toBe(0);
+    expect(await MfaChallenge.countDocuments({ userId: user._id })).toBe(0);
+    expect(await EmailActionToken.countDocuments({ userId: user._id, purpose: 'password_reset' })).toBe(0);
+
+    const oldPasswordLogin = await post('/auth/login', { email, password: 'Integration-password-123!' });
+    expect(oldPasswordLogin.status).toBe(401);
+    const newPasswordLogin = await post('/auth/login', { email, password: 'New-integration-password-456!' });
+    expect(newPasswordLogin.status).toBe(200);
+  });
+
+  it('rejects expired password-reset tokens without changing the password', async () => {
+    const { email, user } = await registerAccount();
+    await User.updateOne({ _id: user._id }, { $set: { emailVerified: true } });
+    const expiredToken = 'expired-token-value-that-is-long-enough-for-validation';
+    await EmailActionToken.create({
+      userId: user._id, purpose: 'password_reset', tokenHash: hashEmailActionToken(expiredToken),
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const response = await post('/auth/password/reset', {
+      token: expiredToken, password: 'Another-password-456!',
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.code).toBe('INVALID_OR_EXPIRED_TOKEN');
+    expect(await EmailActionToken.countDocuments({ userId: user._id, purpose: 'password_reset' })).toBe(1);
+  });
+});
