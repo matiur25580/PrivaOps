@@ -129,7 +129,12 @@ export default function App() {
       const payload = mode === 'login'
         ? { email: auth.email, password: auth.password }
         : auth;
-      const result = await call<{ mfaRequired?: boolean; challengeToken?: string; accessToken?: string; user?: User; organization?: Org }>(path, undefined, { method: 'POST', body: JSON.stringify(payload) });
+      const result = await call<{ emailVerificationRequired?: boolean; message?: string; mfaRequired?: boolean; challengeToken?: string; accessToken?: string; user?: User; organization?: Org }>(path, undefined, { method: 'POST', body: JSON.stringify(payload) });
+      if (mode === 'register' && result.emailVerificationRequired) {
+        setMode('login'); setAuth((current) => ({ ...current, password: '' }));
+        setNotice(result.message || 'Check your inbox for a verification link before signing in.');
+        return;
+      }
       if (result.mfaRequired && result.challengeToken) { setMfaChallenge(result.challengeToken); setMfaCode(''); setMfaRecoveryMode(false); setNotice('Password verified. Complete the second authentication step.'); return; }
       if (!result.accessToken || !result.organization || !result.user) throw new Error('The authentication response was incomplete.');
       setAccessToken(result.accessToken);
@@ -224,7 +229,9 @@ export default function App() {
       {mode === 'register' && <label>Full name<input autoComplete="name" required minLength={2} value={auth.fullName} onChange={(e) => setAuth({ ...auth, fullName: e.target.value })} /></label>}
       <label>Email address<input type="email" autoComplete="email" required value={auth.email} onChange={(e) => setAuth({ ...auth, email: e.target.value })} /></label>
       <label>Password<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} required minLength={mode === 'register' ? 12 : 1} value={auth.password} onChange={(e) => setAuth({ ...auth, password: e.target.value })} />{mode === 'register' && <small>Use at least 12 characters.</small>}</label>
+      {mode === 'login' && <p className="switch-auth"><a className="link-button" href="/forgot-password">Forgot your password?</a> · <a className="link-button" href="/resend-verification">Resend verification email</a></p>}
       {mode === 'register' && <label>Organization name<input required minLength={2} value={auth.organizationName} onChange={(e) => setAuth({ ...auth, organizationName: e.target.value })} /></label>}
+      {notice && <p className="alert success" role="status">{notice}</p>}
       {error && <p className="alert error" role="alert">{error}</p>}
       <button className="primary full" disabled={authBusy}>{authBusy ? 'Please wait…' : mode === 'login' ? 'Sign in securely' : 'Create workspace'}</button>
       <p className="switch-auth">{mode === 'login' ? 'New to PrivaOps?' : 'Already registered?'} <button type="button" className="link-button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>{mode === 'login' ? 'Create an account' : 'Sign in'}</button></p>

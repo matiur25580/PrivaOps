@@ -5,12 +5,13 @@ import { rateLimit } from 'express-rate-limit';
 import { Types } from 'mongoose';
 import { z } from 'zod';
 import { env } from '../../env.js';
-import { MfaChallenge, Membership, Organization, RefreshSession, User } from './models.js';
+import { EmailActionToken, MfaChallenge, Membership, Organization, RefreshSession, User } from './models.js';
 import { authenticate, requireOrganizationScope, requirePermission } from './middleware.js';
 import { createAccessToken, createMfaChallengeToken, createRefreshToken, getRefreshCookieOptions, hashRefreshToken, verifyMfaChallengeToken } from './tokens.js';
 import { verifyPassword } from './password.js';
 import { buildOtpAuthUri, decryptTotpSecret, encryptTotpSecret, generateTotpSecret, verifyTotp } from './totp.js';
 import { generateRecoveryCodes, hashRecoveryCode } from './recovery-codes.js';
+import { createEmailActionToken, hashEmailActionToken, sendAccountActionEmail, type EmailActionPurpose } from './email.js';
 import type { OrganizationRole } from './types.js';
 
 export const identityRouter = Router();
@@ -71,6 +72,14 @@ async function issueSession(userId: string, organizationId: string, response: Re
   return { accessToken, tokenType: 'Bearer', expiresIn: env.ACCESS_TOKEN_TTL_SECONDS };
 }
 
+async function issueEmailAction(userId: string, to: string, fullName: string, purpose: EmailActionPurpose) {
+  await EmailActionToken.deleteMany({ userId, purpose });
+  const generated = createEmailActionToken();
+  await EmailActionToken.create({ userId, purpose, tokenHash: generated.tokenHash, expiresAt: new Date(Date.now() + 30 * 60 * 1000) });
+  try { await sendAccountActionEmail({ to, fullName, purpose, token: generated.token }); }
+  catch (error) { await EmailActionToken.deleteOne({ tokenHash: generated.tokenHash }); throw error; }
+}
+
 identityRouter.post('/auth/register', authLimiter, requireTrustedOrigin, async (request, response) => {
   const parsed = registerSchema.safeParse(request.body);
   if (!parsed.success) {
@@ -79,8 +88,11 @@ identityRouter.post('/auth/register', authLimiter, requireTrustedOrigin, async (
   }
 
   const email = parsed.data.email.toLowerCase();
-  if (await User.exists({ email })) {
-    response.status(409).json({ error: { code: 'ACCOUNT_EXISTS', message: 'An account with this email already exists.' } });
+  const existingUser = await User.findOne({ email, status: 'active' }).select('fullName email emailVerified');
+  if (existingUser) {
+    if (existingUser.emailVerified === false) void issueEmailAction(String(existingUser._id), existingUser.email, existingUser.fullName, 'email_verification')
+      .catch((error: unknown) => console.error('Could not resend verification email:', error));
+    response.status(202).json({ data: { emailVerificationRequired: true, message: 'If this address can be registered, a verification email will be sent shortly.' } });
     return;
   }
 
@@ -94,7 +106,7 @@ identityRouter.post('/auth/register', authLimiter, requireTrustedOrigin, async (
   let userId: string | undefined;
   let organizationId: string | undefined;
   try {
-    const user = await User.create({ fullName: parsed.data.fullName, email, passwordHash });
+    const user = await User.create({ fullName: parsed.data.fullName, email, passwordHash, emailVerified: false });
     userId = String(user._id);
     const organization = await Organization.create({
       name: parsed.data.organizationName,
@@ -102,19 +114,66 @@ identityRouter.post('/auth/register', authLimiter, requireTrustedOrigin, async (
     });
     organizationId = String(organization._id);
     await Membership.create({ userId, organizationId, role: 'owner', status: 'active' });
-    const tokens = await issueSession(userId, organizationId, response);
-    response.status(201).json({
-      data: {
-        user: safeUser(user as SafeUser),
-        organization: { id: organizationId, name: organization.name, slug: organization.slug, role: 'owner' },
-        ...tokens,
-      },
-    });
+    let emailDeliveryPending = false;
+    try { await issueEmailAction(userId, email, user.fullName, 'email_verification'); }
+    catch (error) { emailDeliveryPending = true; console.error('Could not send registration verification email:', error); }
+    response.status(201).json({ data: {
+      emailVerificationRequired: true, emailDeliveryPending, email,
+      message: emailDeliveryPending
+        ? 'Your account is pending verification. Email delivery is temporarily unavailable; request a new link later.'
+        : 'Check your inbox for a verification link. You can request another link if needed.',
+    } });
   } catch (error) {
     if (organizationId) await Organization.deleteOne({ _id: organizationId });
     if (userId) await User.deleteOne({ _id: userId });
     throw error;
   }
+});
+
+const emailTokenSchema = z.object({ token: z.string().min(32).max(256) });
+const emailOnlySchema = z.object({ email: z.string().trim().email().max(254) });
+const passwordResetSchema = z.object({ token: z.string().min(32).max(256), password: z.string().min(12).max(128) });
+
+identityRouter.post('/auth/email/verify', authLimiter, requireTrustedOrigin, async (request, response) => {
+  const parsed = emailTokenSchema.safeParse(request.body);
+  if (!parsed.success) { response.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Provide a valid verification link.' } }); return; }
+  const action = await EmailActionToken.findOneAndDelete({ tokenHash: hashEmailActionToken(parsed.data.token), purpose: 'email_verification', expiresAt: { $gt: new Date() } });
+  if (!action) { response.status(400).json({ error: { code: 'INVALID_OR_EXPIRED_TOKEN', message: 'This verification link is invalid, expired, or already used.' } }); return; }
+  const user = await User.findOneAndUpdate({ _id: action.userId, status: 'active' }, { $set: { emailVerified: true } }, { new: true });
+  if (!user) { response.status(400).json({ error: { code: 'ACCOUNT_UNAVAILABLE', message: 'This account is no longer available.' } }); return; }
+  await EmailActionToken.deleteMany({ userId: user._id, purpose: 'email_verification' });
+  response.status(200).json({ data: { verified: true, message: 'Email verified. You can now sign in.' } });
+});
+
+identityRouter.post('/auth/email/verification/resend', authLimiter, requireTrustedOrigin, async (request, response) => {
+  const parsed = emailOnlySchema.safeParse(request.body);
+  if (!parsed.success) { response.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Provide a valid email address.' } }); return; }
+  const user = await User.findOne({ email: parsed.data.email.toLowerCase(), status: 'active' }).select('fullName email emailVerified');
+  if (user && user.emailVerified === false) void issueEmailAction(String(user._id), user.email, user.fullName, 'email_verification')
+    .catch((error: unknown) => console.error('Could not resend verification email:', error));
+  response.status(202).json({ data: { message: 'If this account needs verification, an email will be sent shortly.' } });
+});
+
+identityRouter.post('/auth/password/forgot', authLimiter, requireTrustedOrigin, async (request, response) => {
+  const parsed = emailOnlySchema.safeParse(request.body);
+  if (!parsed.success) { response.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Provide a valid email address.' } }); return; }
+  const user = await User.findOne({ email: parsed.data.email.toLowerCase(), status: 'active' }).select('fullName email');
+  if (user) void issueEmailAction(String(user._id), user.email, user.fullName, 'password_reset')
+    .catch((error: unknown) => console.error('Could not send password reset email:', error));
+  response.status(202).json({ data: { message: 'If an active account exists for that address, a password reset link will be sent shortly.' } });
+});
+
+identityRouter.post('/auth/password/reset', authLimiter, requireTrustedOrigin, async (request, response) => {
+  const parsed = passwordResetSchema.safeParse(request.body);
+  if (!parsed.success) { response.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Provide a valid reset link and a password of at least 12 characters.' } }); return; }
+  const action = await EmailActionToken.findOneAndDelete({ tokenHash: hashEmailActionToken(parsed.data.token), purpose: 'password_reset', expiresAt: { $gt: new Date() } });
+  if (!action) { response.status(400).json({ error: { code: 'INVALID_OR_EXPIRED_TOKEN', message: 'This password reset link is invalid, expired, or already used.' } }); return; }
+  const passwordHash = await argon2.hash(parsed.data.password, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
+  const user = await User.findOneAndUpdate({ _id: action.userId, status: 'active' }, { $set: { passwordHash } }, { new: true });
+  if (!user) { response.status(400).json({ error: { code: 'ACCOUNT_UNAVAILABLE', message: 'This account is no longer available.' } }); return; }
+  await Promise.all([RefreshSession.deleteMany({ userId: user._id }), EmailActionToken.deleteMany({ userId: user._id, purpose: 'password_reset' })]);
+  response.clearCookie('privaops_refresh', getRefreshCookieOptions());
+  response.status(200).json({ data: { passwordReset: true, sessionsRevoked: true, message: 'Password updated. Sign in with your new password.' } });
 });
 
 identityRouter.post('/auth/login', authLimiter, requireTrustedOrigin, async (request, response) => {
@@ -133,6 +192,10 @@ identityRouter.post('/auth/login', authLimiter, requireTrustedOrigin, async (req
 
   if (!user || !passwordMatches) {
     response.status(401).json({ error: { code: 'INVALID_CREDENTIALS', message: 'Email or password is incorrect.' } });
+    return;
+  }
+  if ((user as typeof user & { emailVerified?: boolean }).emailVerified === false) {
+    response.status(403).json({ error: { code: 'EMAIL_NOT_VERIFIED', message: 'Verify your email address before signing in.' } });
     return;
   }
 
@@ -367,7 +430,7 @@ identityRouter.post('/auth/refresh', requireTrustedOrigin, async (request, respo
     Membership.findOne({ userId: session.userId, organizationId: session.organizationId, status: 'active' }),
     Organization.findOne({ _id: session.organizationId, status: 'active' }),
   ]);
-  if (!user || !membership || !organization) {
+  if (!user || (user as typeof user & { emailVerified?: boolean }).emailVerified === false || !membership || !organization) {
     response.clearCookie('privaops_refresh', getRefreshCookieOptions());
     response.status(401).json({ error: { code: 'ACCESS_REVOKED', message: 'The account or organization access is inactive.' } });
     return;
