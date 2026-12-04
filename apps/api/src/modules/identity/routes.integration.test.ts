@@ -18,7 +18,7 @@ const { hashEmailActionToken } = await import('./email-token.js');
 const { identityRouter } = await import('./routes.js');
 
 const app = express();
-app.set('trust proxy', true);
+app.set('trust proxy', 'loopback');
 app.use(express.json());
 app.use(cookieParser());
 app.use('/api/v1', identityRouter);
