@@ -88,9 +88,9 @@ identityRouter.post('/auth/register', authLimiter, requireTrustedOrigin, async (
   }
 
   const email = parsed.data.email.toLowerCase();
-  const existingUser = await User.findOne({ email, status: 'active' }).select('fullName email emailVerified');
+  const existingUser = await User.findOne({ email }).select('fullName email emailVerified status');
   if (existingUser) {
-    if (existingUser.emailVerified === false) void issueEmailAction(String(existingUser._id), existingUser.email, existingUser.fullName, 'email_verification')
+    if (existingUser.status === 'active' && existingUser.emailVerified === false) void issueEmailAction(String(existingUser._id), existingUser.email, existingUser.fullName, 'email_verification')
       .catch((error: unknown) => console.error('Could not resend verification email:', error));
     response.status(202).json({ data: { emailVerificationRequired: true, message: 'If this address can be registered, a verification email will be sent shortly.' } });
     return;
@@ -114,14 +114,11 @@ identityRouter.post('/auth/register', authLimiter, requireTrustedOrigin, async (
     });
     organizationId = String(organization._id);
     await Membership.create({ userId, organizationId, role: 'owner', status: 'active' });
-    let emailDeliveryPending = false;
     try { await issueEmailAction(userId, email, user.fullName, 'email_verification'); }
-    catch (error) { emailDeliveryPending = true; console.error('Could not send registration verification email:', error); }
-    response.status(201).json({ data: {
-      emailVerificationRequired: true, emailDeliveryPending, email,
-      message: emailDeliveryPending
-        ? 'Your account is pending verification. Email delivery is temporarily unavailable; request a new link later.'
-        : 'Check your inbox for a verification link. You can request another link if needed.',
+    catch (error) { console.error('Could not send registration verification email:', error); }
+    response.status(202).json({ data: {
+      emailVerificationRequired: true,
+      message: 'If this address can be registered, a verification email will be sent shortly.',
     } });
   } catch (error) {
     if (organizationId) await Organization.deleteOne({ _id: organizationId });
@@ -259,7 +256,7 @@ identityRouter.post('/auth/mfa/verify-login', authLimiter, requireTrustedOrigin,
     Membership.findOne({ userId: challenge.userId, organizationId: challenge.organizationId, status: 'active' }),
     Organization.findOne({ _id: challenge.organizationId, status: 'active' }),
   ]);
-  if (!user || !membership || !organization || !user.totpEnabled || !user.totpSecretEncrypted) {
+  if (!user || (user as typeof user & { emailVerified?: boolean }).emailVerified === false || !membership || !organization || !user.totpEnabled || !user.totpSecretEncrypted) {
     response.status(401).json({ error: { code: 'MFA_ACCESS_REVOKED', message: 'The account or MFA configuration is no longer active.' } });
     return;
   }

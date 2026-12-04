@@ -5,7 +5,7 @@ type Kind = "verify" | "forgot" | "reset" | "resend";
 export default function AccountActionPage({ kind }: { kind: Kind }) {
   const [token,setToken]=useState(""); const [email,setEmail]=useState(""); const [password,setPassword]=useState("");
   const [busy,setBusy]=useState(false); const [message,setMessage]=useState(""); const [error,setError]=useState("");
-  useEffect(()=>{setToken(new URLSearchParams(window.location.search).get("token")||"");},[]);
+  useEffect(()=>{const value=new URLSearchParams(window.location.search).get("token")||"";setToken(value);if(value)window.history.replaceState({},"",window.location.pathname);},[]);
   useEffect(()=>{
     if(kind!=="verify"||!token||busy||message||error)return;
     setBusy(true); void call<{message:string}>("/auth/email/verify",undefined,{method:"POST",body:JSON.stringify({token})})
