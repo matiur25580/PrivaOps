@@ -6,8 +6,8 @@ All endpoints are mounted below `/api/v1`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/auth/register` | Create a user, organization, owner membership, and session |
-| POST | `/auth/login` | Authenticate; returns an MFA challenge when TOTP is enabled |
+| POST | `/auth/register` | Create a pending account and send a verification email |
+| POST | `/auth/email/verify` | Consume a one-time email verification link |\n| POST | `/auth/email/verification/resend` | Resend a verification link with a generic response |\n| POST | `/auth/password/forgot` | Request a password reset link with a generic response |\n| POST | `/auth/password/reset` | Update password and revoke refresh sessions |\n| POST | `/auth/login` | Authenticate verified accounts; returns an MFA challenge when TOTP is enabled |
 | POST | `/auth/mfa/verify-login` | Complete a one-time challenge with TOTP or recovery code |
 | GET | `/auth/mfa/status` | Return MFA state and remaining recovery-code count |
 | POST | `/auth/mfa/setup` | Create a pending TOTP authenticator secret |
@@ -22,7 +22,7 @@ All endpoints are mounted below `/api/v1`.
 
 ## Authentication model
 
-- Passwords are hashed with Argon2id; plaintext passwords are never persisted.
+- Passwords are hashed with Argon2id; plaintext passwords are never persisted.\n- New accounts require email verification before login; existing records without an explicit false flag remain compatible.\n- Email action tokens contain 256 bits of randomness; only SHA-256 hashes are stored. Links expire after 30 minutes and are consumed once.\n- Password-reset responses do not reveal account existence; successful resets revoke all refresh sessions.
 - Access tokens are short-lived signed JWTs (15 minutes by default).
 - Refresh tokens are random opaque values. Only SHA-256 hashes are stored in MongoDB.
 - Refresh tokens are delivered in an HttpOnly cookie scoped to the auth path. Development uses SameSite=Lax; production uses Secure + SameSite=None for separately hosted browser/API origins. Prefer same-site custom domains and verify browser third-party-cookie behavior.

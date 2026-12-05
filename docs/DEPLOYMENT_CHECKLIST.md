@@ -56,6 +56,8 @@ Set these environment variables in the API service:
 | \`MONGODB_URI\` | Atlas URI from step 1 |
 | \`ACCESS_TOKEN_SECRET\` | New cryptographically random secret, at least 32 characters |
 | \`WEB_ORIGIN\` | Exact public HTTPS origin of the web app, no trailing slash |
+| \`RESEND_API_KEY\` | Resend API key for verification and password-reset emails |
+| \`EMAIL_FROM\` | Sender address verified in Resend |
 | \`ACCESS_TOKEN_TTL_SECONDS\` | \`900\` (optional default) |
 | \`REFRESH_TOKEN_TTL_DAYS\` | \`7\` (optional default) |
 
@@ -116,8 +118,10 @@ If your hosting provider uses a different canonical domain after custom-domain s
 Use a new synthetic workspace and fictional user. Do not use real customer or employee information.
 
 - [ ] Web page loads without browser console errors.
-- [ ] Register a new test organization and owner.
-- [ ] Refresh the page; session restoration succeeds.
+- [ ] Register a new test organization and owner; confirm no session is issued before email verification.
+- [ ] Verify the email link, then sign in and refresh the page; session restoration succeeds.
+- [ ] Test forgot-password with known and unknown addresses; confirm identical generic responses.
+- [ ] Reset a password; confirm the link cannot be reused and all refresh sessions are revoked.
 - [ ] Log out; protected workspace content is no longer accessible.
 - [ ] Log in again.
 - [ ] Create a data asset and verify it appears in inventory.
@@ -143,7 +147,7 @@ If refresh fails but login appears to work, inspect cookie presence, HTTPS, Same
 - [ ] Complete a threat model and independent security review.
 - [ ] Add integration/E2E tests for cross-tenant authorization and session/cookie flows.
 - [ ] Review CSRF protections and browser cookie behavior for the final domain topology.
-- [ ] Add email verification, MFA, password recovery, and invitation lifecycle before broad organizational use.
+- [ ] Complete invitation lifecycle, distributed abuse controls, and full authentication integration/E2E coverage before broad organizational use.
 - [ ] Protect audit evidence outside the primary application database and verify integrity independently.
 
 The current audit stream is application-level operational metadata; it is not an independently tamper-proof compliance ledger. PrivaOps is not a legal compliance certification and must not be used to infer legal compliance from a dashboard status.
